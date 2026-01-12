@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>广金记忆碎片 - GitHub 托管版</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+        #map-container { width: 100%; height: 100%; position: absolute; }
+        
+        /* 交互 UI */
+        #ui-panel {
+            position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+            z-index: 100; background: rgba(255, 255, 255, 0.95);
+            padding: 12px 24px; border-radius: 40px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+            display: flex; align-items: center; gap: 15px; border: 1px solid rgba(0,0,0,0.1);
+        }
+        h1 { margin: 0; font-size: 1rem; color: #333; font-family: sans-serif; }
+        #upload-btn { 
+            background: #4caf50; color: white; padding: 7px 18px; 
+            border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 0.9rem;
+        }
+        input[type="file"] { display: none; }
+    </style>
+    
+    <script type="text/javascript">
+        // 替换为你的高德 Key 或在部署时注入
+        window._AMapSecurityConfig = {
+            securityJsCode: 'YOUR_AMAP_SECURITY_CODE'
+        }
+    </script>
+    <!-- 注意：请用你自己的 Key 替换下面的 YOUR_AMAP_KEY -->
+    <script src="https://webapi.amap.com/maps?v=2.0&key=YOUR_AMAP_KEY"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+<div id="ui-panel">
+    <h1>广金记忆碎片</h1>
+    <label id="upload-btn" for="photo-upload">点击上传记忆照片</label>
+    <input type="file" id="photo-upload" multiple accept="image/*" />
+</div>
+
+<div id="map-container"></div>
+
+<script>
+    let map, scene, camera, renderer, customLayer, textureLoader;
+
+    function init() {
+        // 1. 初始化地图（3D 模式）
+        map = new AMap.Map('map-container', {
+            viewMode: '3D',
+            pitch: 65,
+            zoom: 17.5,
+            center: [113.3706, 23.2007], // 广金校区坐标
+            features: ['bg', 'road', 'building']
+        });
+
+        // 2. 注册三维自定义图层
+        customLayer = new AMap.GLCustomLayer({
+            zIndex: 120,
+            init: (gl) => {
+                // 使用外部 GL 上下文创建 WebGLRenderer
+                renderer = new THREE.WebGLRenderer({ context: gl, antialias: true });
+                renderer.autoClear = false;
+                renderer.setPixelRatio(window.devicePixelRatio || 1);
+                renderer.setSize(gl.drawingBufferWidth, gl.drawingBufferHeight);
+
+                scene = new THREE.Scene();
+
+                // 摄像机在 render 阶段会使用 AMap 提供的投影矩阵
+                camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 10000);
+
+                // 简单光照（如果你使用 MeshStandardMaterial 或 MeshLambertMaterial 时有效）
+                scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+                const dir = new THREE.DirectionalLight(0xffffff, 0.6);
+                dir.position.set(100, 100, 200);
+                scene.add(dir);
+
+                // 纹理加载器（支持 DataURL）
+                textureLoader = new THREE.TextureLoader();
+            },
+            render: () => {
+                const matrix = customLayer.getSceneConfig().matrix;
+                // 告诉 three.js 使用 map 的投影矩阵
+                renderer.state.reset();
+                camera.projectionMatrix.fromArray(matrix);
+                renderer.render(scene, camera);
+            }
+        });
+        map.add(customLayer);
+
+        // 3. 处理窗口尺寸变化（保持渲染器大小一致）
+        window.addEventListener('resize', () => {
+            // GLCustomLayer 的 GL 上下文尺寸以 drawingBuffer 为准
+            if (renderer && renderer.getContext) {
+                const gl = renderer.getContext();
+                const w = gl.drawingBufferWidth;
+                const h = gl.drawingBufferHeight;
+                renderer.setSize(w, h, false);
+            }
+        });
+
+        // 4. 处理照片上传
+        document.getElementById('photo-upload').addEventListener('change', function (e) {
+            const files = e.target.files;
+            for (let file of files) {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const dataURL = event.target.result;
+                    // 使用 TextureLoader 加载 dataURL（会触发 onLoad）
+                    textureLoader.load(dataURL, (texture) => {
+                        // 保持图片宽高比，基准高度为 35
+                        const img = texture.image;
+                        const h = 35;
+                        const w = h * (img.width / img.height || 1);
+
+                        const mat = new THREE.MeshStandardMaterial({
+                            map: texture,
+                            transparent: true,
+                            opacity: 0.98,
+                            side: THREE.DoubleSide
+                        });
+
+                        const plane = new THREE.Mesh(
+                            new THREE.PlaneGeometry(w, h),
+                            mat
+                        );
+
+                        // 简单随机分布在校园附近（单位为地图世界坐标）
+                        plane.position.set((Math.random() - 0.5) * 400, (Math.random() - 0.5) * 400, 50);
+                        plane.rotation.x = Math.PI / 2; // 竖直面朝相机方向
+
+                        scene.add(plane);
+
+                        // 告诉自定义图层重新渲染
+                        if (customLayer && typeof customLayer.requestRender === 'function') {
+                            customLayer.requestRender();
+                        } else if (map && typeof map.render === 'function') {
+                            // 作为后备
+                            map.render();
+                        }
+                    }, undefined, (err) => {
+                        console.error('纹理加载失败', err);
+                    });
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // 小提示：如果你想把图片放到真实经纬度位置，请将经纬度转换为自定义图层的世界坐标再设置 plane.position。
+        // AMap 2.0 的转换函数可能因版本而异，通常需要从 map 或 customLayer 获取投影方法。
+    }
+
+    window.onload = init;
+</script>
+</body>
+</html>
